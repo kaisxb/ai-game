@@ -1,0 +1,210 @@
+const express = require("express");
+const app = express();
+const http = require("http").createServer(app);
+const io = require("socket.io")(http);
+
+const ADMIN_KEY = "12345";
+
+let players = {};
+let queue = [];
+let currentMatch = null;
+let timer = null;
+
+const usedWords = [];
+const MAX_REPEAT = 100;
+
+const words = [
+  "عسل","تفاح","بيت","سيارة","كرة","قلم","كتاب","مدرسة",
+  "شجرة","قمر","شمس","ماء","نار","هواء","باب","كرسي",
+  "حاسوب","هاتف","طائرة","سفينة","دراجة","مستشفى",
+  "جامعة","مدينة","حديقة","مكتبة","مطعم",
+  "برمجة","ذكاء","روبوت","بيانات","انترنت",
+  "123","456","777","9999","2026","404","8080",
+  "🔥","💯","⚡","💀","⭐","💎","🎯","🚀",
+  "gg","lol","pro","win","game","bot",
+  "apple","google","youtube","discord","ai"
+];
+
+function getWord() {
+  let word;
+  do {
+    word = words[Math.floor(Math.random() * words.length)];
+  } while (usedWords.includes(word));
+
+  usedWords.push(word);
+  if (usedWords.length > MAX_REPEAT) usedWords.shift();
+
+  return word;
+}
+
+function startMatch() {
+  if (queue.length < 2) return;
+
+  const p1 = queue.shift();
+  const p2 = queue.shift();
+
+  const word = getWord();
+  currentMatch = { p1, p2, word };
+
+  io.to(p1).emit("match", { opponent: players[p2]?.name });
+  io.to(p2).emit("match", { opponent: players[p1]?.name });
+
+  io.emit("word", word);
+
+  let time = 30;
+  io.emit("timer", time);
+
+  clearInterval(timer);
+
+  timer = setInterval(() => {
+    time--;
+    io.emit("timer", time);
+
+    if (time <= 0) {
+      clearInterval(timer);
+
+      io.to(p1).emit("timeout");
+      io.to(p2).emit("timeout");
+
+      currentMatch = null;
+      startMatch();
+    }
+  }, 1000);
+}
+
+app.get("/", (req, res) => {
+  res.send(`
+<!DOCTYPE html>
+<html>
+<head>
+<title>🏆 Battle Arena</title>
+<style>
+body{background:#111;color:#fff;text-align:center;font-family:Arial}
+input,button{padding:10px;margin:5px}
+</style>
+</head>
+<body>
+
+<h1>🏆 Battle Arena</h1>
+
+<input id="name" placeholder="اسمك">
+<button onclick="join()">دخول</button>
+
+<br><br>
+
+<input id="admin" placeholder="Admin Key">
+<button onclick="admin()">Admin</button>
+
+<br><br>
+
+<h2 id="word"></h2>
+<h2 id="timer">30</h2>
+
+<input id="answer" placeholder="إجابتك">
+<button onclick="send()">إرسال</button>
+
+<h3>Players</h3>
+<div id="players"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+
+function join(){
+ socket.emit("join",{name:document.getElementById("name").value})
+}
+
+function admin(){
+ socket.emit("admin",document.getElementById("admin").value)
+}
+
+function send(){
+ socket.emit("answer",document.getElementById("answer").value)
+}
+
+socket.on("word",w=>{
+ document.getElementById("word").innerText="🔥 "+w
+})
+
+socket.on("timer",t=>{
+ document.getElementById("timer").innerText="⏱️ "+t
+})
+
+socket.on("players",p=>{
+ let html=""
+ for(let id in p){
+ html+=\`<p>\${p[id].name} - \${p[id].score}</p>\`
+ }
+ document.getElementById("players").innerHTML=html
+})
+
+socket.on("lose",()=>alert("❌ خسرت"))
+socket.on("timeout",()=>alert("⏰ انتهى الوقت"))
+socket.on("kicked",()=>alert("🚫 تم طردك"))
+</script>
+
+</body>
+</html>
+  `);
+});
+
+io.on("connection", (socket) => {
+
+  socket.on("join", ({ name }) => {
+    players[socket.id] = { name, score: 0 };
+    queue.push(socket.id);
+
+    if (queue.length >= 2 && !currentMatch) {
+      startMatch();
+    }
+
+    io.emit("players", players);
+  });
+
+  socket.on("admin", (key) => {
+    if (key === ADMIN_KEY) socket.isAdmin = true;
+  });
+
+  socket.on("kick", (id) => {
+    if (!socket.isAdmin) return;
+
+    delete players[id];
+    queue = queue.filter(p => p !== id);
+
+    io.to(id).emit("kicked");
+    io.emit("players", players);
+  });
+
+  socket.on("answer", (text) => {
+    if (!currentMatch) return;
+
+    const correct = currentMatch.word.toString().trim().toLowerCase();
+    const ans = text.toString().trim().toLowerCase();
+
+    if (ans === correct) {
+
+      clearInterval(timer);
+
+      const winner = socket.id;
+      const loser = socket.id === currentMatch.p1 ? currentMatch.p2 : currentMatch.p1;
+
+      players[winner].score++;
+
+      queue = queue.filter(id => id !== loser);
+
+      io.to(loser).emit("lose");
+
+      currentMatch = null;
+      startMatch();
+    }
+  });
+
+  socket.on("disconnect", () => {
+    delete players[socket.id];
+    queue = queue.filter(p => p !== socket.id);
+  });
+
+});
+
+const PORT = process.env.PORT || 3000;
+http.listen(PORT, () => console.log("🔥 Running on port " + PORT));
